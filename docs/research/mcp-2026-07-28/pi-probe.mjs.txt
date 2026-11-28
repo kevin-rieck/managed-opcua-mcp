@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+const path = process.argv[2];
+const { McpClient, StdioTransport, SUPPORTED_PROTOCOL_VERSIONS, LATEST_PROTOCOL_VERSION } =
+  await import(pathToFileURL(path));
+const client = new McpClient({
+  name: 'pi-feasibility-probe',
+  version: '1.0.0',
+  requestTimeoutMs: 5000,
+});
+const transport = new StdioTransport({
+  command: process.execPath,
+  args: [process.argv[3], '--server'],
+  inheritEnv: false,
+});
+console.log(
+  'Pi library supported:',
+  JSON.stringify(SUPPORTED_PROTOCOL_VERSIONS),
+  'latest:',
+  LATEST_PROTOCOL_VERSION,
+);
+try {
+  await client.connect(transport);
+  throw new Error('unexpected modern-only connection success');
+} catch (error) {
+  console.log('modern-only connection:', error.message);
+  assert.equal(error.code, -32022);
+} finally {
+  await client.close();
+}
