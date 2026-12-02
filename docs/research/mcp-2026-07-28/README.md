@@ -1,28 +1,32 @@
 # MCP 2026-07-28 feasibility (issue 45)
 
-Evidence collected 2026-11-28 UTC; this is **not a cutover approval**. No production code,
-manifest, lockfile, Operator configuration, or credentials were changed or used. The repository
-checks also exercised an in-process OPC UA fixture, not physical hardware.
-The current lockfile has `@modelcontextprotocol/sdk` 1.29.0, Zod 3.25.76 and TypeScript 5.9.3.
+Evidence collected 2026-11-28 UTC. This is a feasibility decision, **not a production release
+approval**. No production code, manifest, lockfile, Operator configuration, or Operator credentials
+were changed or used. Repository checks exercised an in-process OPC UA fixture, not physical hardware.
 This base contains ADRs 0001 and 0002, not the native-write ADR 0003 mentioned by the issue;
-nothing here ports or relaxes the native-write contract on the Operator's separate checkout.
+nothing here ports or relaxes the native-write contract in the separate Operator checkout.
 
-## Decision and required clients
+## Decision and required client
 
-The Operator's policy is conditional: **modern-only is acceptable if both Pi and Claude Code
-support the adopted target revision**. Otherwise cutover is blocked. This is not approval for
-dual-era support or an authorization to release; do not infer either. SDK v2 offers a legacy
-mode, but its suitability for this project and both deployed clients has not been established.
+The Operator has confirmed **Pi is the sole required host**; Claude Code was removed from the
+required-client list. The earlier conditional modern-only policy remains applicable only if all
+required clients support the adopted target. The Operator also confirmed that official SDK dual-era
+support is acceptable **if the full Pi session test passes**. The isolated SDK session test below
+passed that condition against a synthetic server. Accordingly, dual-era is acceptable for
+feasibility; it is **not an authorization to release a production upgrade**, nor approval to build
+a custom protocol router. Production migration, its security/write invariants, and deployed
+configuration validation remain follow-up release gates.
 
-| Required host | Actual version / evidence                                                                                                                                                                                                                                         | 2026-07-28 modern-only gate                                                                                                                                                                                 |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Pi            | `pi --version`: 1.5.0. Installed built-in `@earendil-works/pi-mcp` 1.5.0 declares latest 2025-11-25 and starts with `initialize`. Its `McpClient`/`StdioTransport`, run in isolation against the SDK modern-only probe, failed with -32022 requesting 2025-11-25. | **Not supported by tested built-in client.** The installed docs allow extensions to replace it; the actual session extension/configuration was not inspected. Re-test the actual deployment before cutover. |
-| Claude Code   | `command -v claude`, `where.exe claude`, and checks for `~/.local/bin/claude*` and the npm global `claude*` found no executable. Operator has not supplied the deployed version or invocation.                                                                    | **Unknown / blocked**; not evidence that Claude Code is absent or incapable. Parent asked Operator for deployment details.                                                                                  |
+| Required host | Version and tested setup                                                                             | Evidence and limitation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Pi            | Installed `pi --version` 1.7.0; built-in `@earendil-works/pi-mcp` and `@earendil-works/pi-ai` 1.7.0. | The built-in library uses legacy `initialize` and lists 2025-11-25 as its newest revision. It fails against the synthetic modern-only server with -32022, but initializes, lists and calls a tool against the same SDK server configured dual-era. A real SDK `AgentSession` with the built-in MCP extension discovered and called the synthetic tool and shut down its server. The isolated SDK session used a local faux provider, not an interactive TUI, real LLM, normal Operator configuration or a potentially installed replacement extension. |
 
-The Pi [installed MCP documentation](https://github.com/earendil-works/pi-coding-agent/blob/main/docs/mcp.md)
-describes built-in stdio, extension replacement, and that SDK sessions require loading the MCP
-extension. The test exercised the installed built-in library, not a full Pi interactive session or
-any possibly configured replacement. No user MCP configuration was read. Claude Code was not run.
+The tested Pi built-in does **not** establish support for modern requests; modern-only cutover is
+therefore blocked for this setup. Historical cycle 1 tested Pi 1.5.0's built-in client with the
+same modern-only rejection. The installed Pi `README.md`, `docs/mcp.md`, `docs/sdk.md`, and
+`examples/sdk/14-codemode-mcp.ts` describe stdio, replacement extensions, and the explicit MCP
+extension and `bindExtensions()` required by SDK sessions. The probe uses those APIs and an
+isolated temporary agent directory. No normal MCP configuration was read.
 
 ## SDK and specification
 
@@ -38,23 +42,27 @@ any possibly configured replacement. No user MCP configuration was read. Claude 
   identifies v2 as stable and implements 2026-07-28. The old single package
   `@modelcontextprotocol/sdk` latest was 1.32.2; it is not the v2 server package.
   The v2.4.0 tag resolves to `951fe5603a7ec0b2dcb6a0b95d92cd86f93ad9e5`.
-- Published `McpServer`, `registerTool`, `serveStdio` (`legacy: 'reject'`), `cacheHints`,
-  and `ctx.mcpReq.signal` APIs were exercised below. The default dual-era (`'serve'`) option is
-  **not** a tested or approved release strategy. The package declares Node >=20, includes Zod
-  `^4.2.0`, and pins core 2.4.0. Node 22.23.5 and 24.15.0 both ran the probe; this is not a test
-  of every Node 22+ release. A minimal Zod 4.6.7 schema compiled against the SDK with TypeScript
-  5.8.3, `@types/node` 22.13.0, strict NodeNext settings and `skipLibCheck false`. The same object
-  schema using Zod 3.25.76 failed overload resolution (`jsonSchema` missing). Thus existing
-  Zod 3 object schemas cannot simply be assumed compatible; migration needs Zod 4 work and its own
-  tests. The probe did not compile the production application or establish complete API migration.
+- Published `McpServer`, `registerTool`, `serveStdio` with `legacy: 'serve'` and `'reject'`,
+  `cacheHints`, and `ctx.mcpReq.signal` APIs were exercised below. The package declares Node
+  `>=20`, includes Zod `^4.2.0`, and pins core 2.4.0. Node 22.23.5 and 24.15.0 ran the synthetic
+  modern probes; this does not test every Node 22+ release. A minimal Zod 4.6.7 schema compiled
+  with TypeScript 5.8.3, `@types/node` 22.13.0, strict NodeNext and `skipLibCheck false`. The
+  same object schema using Zod 3.25.76 failed overload resolution (`jsonSchema` missing).
+  The current project lockfile has SDK 1.29.0, Zod 3.25.76 and TypeScript 5.9.3; its schemas
+  cannot simply be assumed compatible with v2. This does not compile or migrate the application.
 
 ## Isolated probes
 
-The `.txt` suffix keeps these standalone scripts out of the repository's project-aware lint;
-copy them to a disposable directory and remove the suffix. They use only a local synthetic SDK
-server and in-memory tools. Each process is isolated; the probe has assertions and timeouts.
-No custom server implementation is proposed. The following Bash commands reproduce the exact
-package versions (network/npm required); replace `REPO` with the worktree path:
+The `.txt` suffix keeps standalone scripts out of the repository's project-aware lint; copy them
+to a disposable directory and remove the suffix. They have assertions, use local synthetic tools,
+and do not access OPC UA. In both modes `probe.mjs` starts a **fresh process per case**. The Pi
+library and the full session also have separate stdio connections, so this is not an era switch on
+one connection. The full session creates temporary MCP configuration, uses an in-memory session
+and a deterministic faux provider, clears inherited environment except OS execution essentials,
+and observes its server PID exit after emitting `session_shutdown`. It does not call a real model.
+
+Reproduce with Node 24.15.0 and npm 11.13.0; network/npm is needed. Replace `REPO` with this
+worktree's path. Pinning the package versions does not pin every transitive npm dependency.
 
 ```bash
 REPO="/path/to/worktree"
@@ -67,10 +75,11 @@ npm install --ignore-scripts --no-audit --no-fund --save-exact \
   typescript@5.8.3 @types/node@22.13.0
 cp "$REPO/docs/research/mcp-2026-07-28/probe.mjs.txt" probe.mjs
 cp "$REPO/docs/research/mcp-2026-07-28/pi-probe.mjs.txt" pi-probe.mjs
+cp "$REPO/docs/research/mcp-2026-07-28/pi-session-probe.mjs.txt" pi-session-probe.mjs
 cp "$REPO/docs/research/mcp-2026-07-28/compat.mts.txt" compat.mts
-node probe.mjs
-npx --yes --package=node@22.23.5 node --version
-npx --yes --package=node@22.23.5 node probe.mjs
+node probe.mjs                         # modern-only
+node probe.mjs --dual                  # SDK dual-era, modern sessions
+npx --yes --package=node@22.23.5 node probe.mjs --dual
 ./node_modules/.bin/tsc --noEmit --strict --skipLibCheck false --target ES2023 \
   --module NodeNext --moduleResolution NodeNext compat.mts
 cp compat.mts compat-zod3.mts
@@ -79,34 +88,43 @@ sed -i "s/from 'zod'/from 'zod3'/" compat-zod3.mts
   --module NodeNext --moduleResolution NodeNext compat-zod3.mts
 ```
 
-Last command is an **expected failure**. For Pi, pass the installed library entry and the copied
-probe's absolute path (these are the paths used on this Windows host; `pi-probe.mjs` needs native
-Windows paths when Node runs on Windows):
+The last command is an **expected failure**. For Pi, pass the installed package entries and the
+copied probe's absolute path. These are native Windows paths used on this host:
 
 ```bash
-node pi-probe.mjs \
-  'C:/Users/Motoko/AppData/Roaming/npm/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-mcp/dist/index.js' \
-  'C:/Users/Motoko/AppData/Local/Temp/issue45-sdk-probe/probe.mjs'
+PI='C:/Users/Motoko/AppData/Roaming/npm/node_modules/@earendil-works/pi-coding-agent'
+PROBE='C:/Users/Motoko/AppData/Local/Temp/issue45-sdk-probe/probe.mjs'
+node pi-probe.mjs "$PI/node_modules/@earendil-works/pi-mcp/dist/index.js" "$PROBE"
+node pi-probe.mjs "$PI/node_modules/@earendil-works/pi-mcp/dist/index.js" "$PROBE" --dual
+node pi-session-probe.mjs "$PI/dist/index.js" \
+  "$PI/node_modules/@earendil-works/pi-ai/dist/index.js" "$PROBE"
 ```
 
-| Probe                 | Observed result on Node 24.15.0 and 22.23.5, SDK 2.4.0                                                                                                                              |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Discovery             | Before initialization, advertised 2026-07-28, `complete`, server identity, default `ttlMs: 0` / `private`.                                                                          |
-| Direct modern request | A fresh process accepted `tools/list` without initialization; returned `complete`, server identity, and configured `ttlMs: 1234` / `private`.                                       |
-| Metadata              | Separate `tools/call` received version, client identity and capabilities through `ctx.mcpReq.envelope` and custom trace metadata through `ctx.mcpReq._meta`; result was `complete`. |
-| Unsupported version   | Fresh process rejected `tools/call` for 1900-01-01 with -32022, supported/requested data; the synthetic handler did not start.                                                      |
-| Cancellation          | After the synthetic handler announced start, `notifications/cancelled` caused its `ctx.mcpReq.signal` to abort. This is not proof of safe cancellation of a physical write.         |
-| EOF                   | Each idle synthetic process exited code 0 after stdin closed, within 5 seconds. This does not test cleanup of an OPC UA connection or other active application handles.             |
+| Probe                 | Observed result, SDK server/core 2.4.0                                                                                                                                                                                                              |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Discovery             | Before initialization: 2026-07-28 advertised, `complete`, server identity, default `ttlMs: 0` / `private`.                                                                                                                                          |
+| Direct modern request | Fresh process accepted `tools/list` without initialization; `complete`, server identity, configured `ttlMs: 1234` / `private`.                                                                                                                      |
+| Metadata              | `tools/call` received version, client identity and capabilities through `ctx.mcpReq.envelope` and custom trace metadata through `ctx.mcpReq._meta`; result was `complete`.                                                                          |
+| Unsupported version   | Fresh process rejected `tools/call` for 1900-01-01 with -32022 and supported/requested data; synthetic handler did not start.                                                                                                                       |
+| Cancellation          | After the synthetic handler announced start, `notifications/cancelled` caused its `ctx.mcpReq.signal` to abort. This is not proof of safe cancellation of a physical write.                                                                         |
+| EOF                   | Each idle synthetic server exited code 0 after stdin closed, within 5 seconds; active application handles and OPC UA cleanup were not tested.                                                                                                       |
+| Pi library            | On Node 24.15.0, Pi MCP 1.7.0 legacy initialize negotiated 2025-11-25, listed `echo` and `wait`, and called `echo` in dual-era mode; modern-only returned -32022.                                                                                   |
+| Pi SDK session        | On Node 24.15.0, Pi 1.7.0 `AgentSession` with `createMcpExtension()` discovered both direct tools, completed `mcp__probe__echo` through the real tool pipeline using scripted faux responses, and its `session_shutdown` terminated the server PID. |
 
-Two initial probe failures were harness mistakes, not SDK target failures: using `extra.signal`
-instead of `extra.mcpReq.signal` caused a cancellation timeout; assuming unprefixed envelope
-property names caused a metadata assertion failure. Both were corrected before the successful
-runs. Neither constitutes a production implementation or comprehensive conformance test.
+Discovery, direct requests, metadata, rejection, cancellation and EOF passed in both modern-only
+and dual-era server modes on Node 24.15.0 and 22.23.5. Pi's legacy and session tests used Node
+24.15.0. Both eras were tested on the same server configuration, not the production server.
+
+Initial cycle 1 harness mistakes used `extra.signal` instead of `extra.mcpReq.signal` and assumed
+unprefixed envelope properties. In cycle 2 the session harness initially failed because the faux
+provider was not registered, then because the legacy echo result contained Pi's progress token
+rather than an empty object. Corrected assertions and registration passed. These were harness
+errors, not evidence that target SDK support failed.
 
 ## Follow-up gates
 
-Obtain Claude Code's actual deployed version and test both deployed hosts against the adopted
-revision; Pi's tested built-in presently blocks modern-only. Reassess the released SDK and version
-at migration time. The next ticket must separately verify tool/resource compatibility, rejection
-before dispatch, credentials/stdout handling, and all issue 45 write-safety invariants, including
-no automatic retry after uncertain write outcomes. No physical hardware or writes were exercised.
+Before release, test the actual deployed Pi setup and any replacement extensions against the
+migrated server; verify all tool/resource contracts and issue 45 security/write invariants,
+including rejection before dispatch, credential redaction, stdout isolation, and no automatic
+retry after an uncertain write outcome. Reassess released SDK versions and integrate/validate Zod
+4 in the production migration ticket. No physical hardware or writes were exercised here.
