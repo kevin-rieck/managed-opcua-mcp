@@ -44,7 +44,7 @@ if (process.argv[2] === '--server') {
     method,
     params: { ...params, _meta: { ...meta, 'io.modelcontextprotocol/protocolVersion': version } },
   });
-  async function withServer(run) {
+  async function withServer(run, afterClose = () => {}) {
     const child = spawn(process.execPath, [process.argv[1], '--server', ...process.argv.slice(2)], {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -64,10 +64,10 @@ if (process.argv[2] === '--server') {
     const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
     try {
       await run({ send, lines, errors, wait });
-      const exited = once(child, 'exit');
+      const closed = once(child, 'close');
       child.stdin.end();
       const [code, signal] = await Promise.race([
-        exited,
+        closed,
         new Promise((_, reject) => {
           const timer = setTimeout(() => reject(new Error('EOF timeout')), 5000);
           timer.unref();
@@ -75,6 +75,7 @@ if (process.argv[2] === '--server') {
       ]);
       assert.equal(code, 0);
       assert.equal(signal, null);
+      afterClose({ lines, errors });
     } finally {
       child.kill();
       stdout.close();
@@ -117,15 +118,17 @@ if (process.argv[2] === '--server') {
     assert.equal(r.resultType, 'complete');
     console.log('request metadata:', JSON.stringify(received));
   });
-  await withServer(async ({ send, lines, errors, wait }) => {
-    send(request(3, 'tools/call', { name: 'wait', arguments: {} }, '1900-01-01'));
-    await wait(() => lines.length, 'unsupported version');
-    assert.equal(lines[0].error.code, -32022);
-    assert.equal(lines[0].error.data.requested, '1900-01-01');
-    assert.ok(lines[0].error.data.supported.includes('2026-07-28'));
-    assert.ok(!errors.includes('started'));
-    console.log('unsupported version:', JSON.stringify(lines[0]));
-  });
+  await withServer(
+    async ({ send, lines, wait }) => {
+      send(request(3, 'tools/call', { name: 'wait', arguments: {} }, '1900-01-01'));
+      await wait(() => lines.length, 'unsupported version');
+      assert.equal(lines[0].error.code, -32022);
+      assert.equal(lines[0].error.data.requested, '1900-01-01');
+      assert.ok(lines[0].error.data.supported.includes('2026-07-28'));
+      console.log('unsupported version:', JSON.stringify(lines[0]));
+    },
+    ({ errors }) => assert.ok(!errors.includes('started')),
+  );
   await withServer(async ({ send, errors, wait }) => {
     send(request(4, 'tools/call', { name: 'wait', arguments: {} }));
     await wait(() => errors.includes('started'), 'tool start');

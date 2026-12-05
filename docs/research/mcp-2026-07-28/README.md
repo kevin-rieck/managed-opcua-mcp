@@ -61,44 +61,55 @@ one connection. The full session creates temporary MCP configuration, uses an in
 and a deterministic faux provider, clears inherited environment except OS execution essentials,
 and observes its server PID exit after emitting `session_shutdown`. It does not call a real model.
 
-Reproduce with Node 24.15.0 and npm 11.13.0; network/npm is needed. Replace `REPO` with this
-worktree's path. Pinning the package versions does not pin every transitive npm dependency.
+To reproduce on Git Bash for Windows, use a clean, unprivileged shell with **no Operator
+credentials** in its environment or accessible configuration and no Node preload options
+(including `NODE_OPTIONS`). Use trusted, already-installed Node 24.15.0 and npm 11.13.0 on
+`PATH`, and a separate trusted, already-installed Node 22.23.5 binary. Network/npm is needed;
+`--ignore-scripts` is not a sandbox, and pinned package versions do not pin every transitive npm
+dependency. Replace `REPO`, `NODE22`, and `PI` with the local paths. The temporary directory is
+uniquely created and removed on exit; the copied probe path is converted to a native absolute
+Windows path for Pi.
 
 ```bash
-REPO="/path/to/worktree"
-mkdir -p /tmp/issue45-sdk-probe
-cd /tmp/issue45-sdk-probe
+(
+set -e
+REPO='/path/to/worktree'
+NODE22='C:/path/to/node-22.23.5/node.exe'
+PI='C:/Users/Motoko/AppData/Roaming/npm/node_modules/@earendil-works/pi-coding-agent'
+scratch=$(mktemp -d /tmp/issue45-sdk-probe.XXXXXXXX)
+trap 'cd /; rm -rf -- "$scratch"' EXIT
+cd -- "$scratch"
 npm init -y
 npm install --ignore-scripts --no-audit --no-fund --save-exact \
   @modelcontextprotocol/server@2.4.0 @modelcontextprotocol/core@2.4.0 \
-  @modelcontextprotocol/client@2.4.0 zod@4.6.7 zod3@npm:zod@3.25.76 \
-  typescript@5.8.3 @types/node@22.13.0
+  zod@4.6.7 zod3@npm:zod@3.25.76 typescript@5.8.3 @types/node@22.13.0
 cp "$REPO/docs/research/mcp-2026-07-28/probe.mjs.txt" probe.mjs
 cp "$REPO/docs/research/mcp-2026-07-28/pi-probe.mjs.txt" pi-probe.mjs
 cp "$REPO/docs/research/mcp-2026-07-28/pi-session-probe.mjs.txt" pi-session-probe.mjs
 cp "$REPO/docs/research/mcp-2026-07-28/compat.mts.txt" compat.mts
+PROBE=$(cygpath -m "$PWD/probe.mjs")
 node probe.mjs                         # modern-only
 node probe.mjs --dual                  # SDK dual-era, modern sessions
-npx --yes --package=node@22.23.5 node probe.mjs --dual
+"$NODE22" probe.mjs                    # modern-only
+"$NODE22" probe.mjs --dual             # SDK dual-era, modern sessions
 ./node_modules/.bin/tsc --noEmit --strict --skipLibCheck false --target ES2023 \
   --module NodeNext --moduleResolution NodeNext compat.mts
 cp compat.mts compat-zod3.mts
 sed -i "s/from 'zod'/from 'zod3'/" compat-zod3.mts
-./node_modules/.bin/tsc --noEmit --strict --skipLibCheck false --target ES2023 \
-  --module NodeNext --moduleResolution NodeNext compat-zod3.mts
-```
-
-The last command is an **expected failure**. For Pi, pass the installed package entries and the
-copied probe's absolute path. These are native Windows paths used on this host:
-
-```bash
-PI='C:/Users/Motoko/AppData/Roaming/npm/node_modules/@earendil-works/pi-coding-agent'
-PROBE='C:/Users/Motoko/AppData/Local/Temp/issue45-sdk-probe/probe.mjs'
+# Expected failure: inspect the diagnostic for the Zod 3 overload mismatch.
+if ./node_modules/.bin/tsc --noEmit --strict --skipLibCheck false --target ES2023 \
+  --module NodeNext --moduleResolution NodeNext compat-zod3.mts; then
+  echo 'Unexpected success compiling with Zod 3' >&2
+  exit 1
+fi
 node pi-probe.mjs "$PI/node_modules/@earendil-works/pi-mcp/dist/index.js" "$PROBE"
 node pi-probe.mjs "$PI/node_modules/@earendil-works/pi-mcp/dist/index.js" "$PROBE" --dual
 node pi-session-probe.mjs "$PI/dist/index.js" \
   "$PI/node_modules/@earendil-works/pi-ai/dist/index.js" "$PROBE"
+)
 ```
+
+These commands describe a reproduction, not a new validation of the historical results below.
 
 | Probe                 | Observed result, SDK server/core 2.4.0                                                                                                                                                                                                              |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
