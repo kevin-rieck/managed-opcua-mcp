@@ -36,10 +36,19 @@ try {
     pathToFileURL(process.argv[3])
   );
   const pidPath = join(temp, 'server.pid');
+  const watchdogPath = join(temp, 'server-watchdog');
   const wrapper = join(temp, 'server.mjs');
+  // shortcut: the child watchdog needs a responsive event loop; use a supervised child for hang tests.
   await writeFile(
     wrapper,
-    `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(pidPath)}, String(process.pid));\nawait import(${JSON.stringify(pathToFileURL(resolve(process.argv[4])).href)});\n`,
+    `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(watchdogPath)}, 'armed');
+setTimeout(() => {
+  try { writeFileSync(${JSON.stringify(watchdogPath)}, 'expired'); } finally { process.exit(1); }
+}, 60000).unref();
+writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));
+await import(${JSON.stringify(pathToFileURL(resolve(process.argv[4])).href)});
+`,
   );
   await writeFile(
     join(agentDir, 'mcp.json'),
@@ -136,7 +145,20 @@ try {
       }
     } finally {
       try {
-        await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+        let shutdownTimer;
+        try {
+          await Promise.race([
+            session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }),
+            new Promise((_, reject) => {
+              shutdownTimer = setTimeout(
+                () => reject(new Error('session_shutdown timed out')),
+                5000,
+              );
+            }),
+          ]);
+        } finally {
+          clearTimeout(shutdownTimer);
+        }
         if (pid) {
           let alive = isAlive(pid);
           for (let i = 0; i < 100 && alive; i++) {
@@ -144,6 +166,11 @@ try {
             alive = isAlive(pid);
           }
           assert.equal(alive, false, 'MCP server survived session shutdown');
+          assert.equal(
+            await readFile(watchdogPath, 'utf8'),
+            'armed',
+            'MCP server watchdog expired',
+          );
           if (verifiedAlive) console.log('session shutdown: MCP subprocess exited');
         }
       } finally {

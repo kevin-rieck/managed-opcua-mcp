@@ -44,6 +44,11 @@ if (process.argv[2] === '--server') {
     method,
     params: { ...params, _meta: { ...meta, 'io.modelcontextprotocol/protocolVersion': version } },
   });
+  const assertResponse = (response, id) => {
+    assert.equal(response.jsonrpc, '2.0');
+    assert.equal(response.id, id);
+    return response;
+  };
   async function withServer(run, afterClose = () => {}) {
     const child = spawn(process.execPath, [process.argv[1], '--server', ...process.argv.slice(2)], {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -66,15 +71,19 @@ if (process.argv[2] === '--server') {
       await run({ send, lines, errors, wait });
       const closed = once(child, 'close');
       child.stdin.end();
-      const [code, signal] = await Promise.race([
-        closed,
-        new Promise((_, reject) => {
-          const timer = setTimeout(() => reject(new Error('EOF timeout')), 5000);
-          timer.unref();
-        }),
-      ]);
-      assert.equal(code, 0);
-      assert.equal(signal, null);
+      let timer;
+      try {
+        const [code, signal] = await Promise.race([
+          closed,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('EOF timeout')), 5000);
+          }),
+        ]);
+        assert.equal(code, 0);
+        assert.equal(signal, null);
+      } finally {
+        clearTimeout(timer);
+      }
       afterClose({ lines, errors });
     } finally {
       child.kill();
@@ -85,7 +94,7 @@ if (process.argv[2] === '--server') {
   await withServer(async ({ send, lines, wait }) => {
     send(request(1, 'server/discover'));
     await wait(() => lines.length, 'discovery');
-    const r = lines[0].result;
+    const r = assertResponse(lines[0], 1).result;
     assert.ok(r.supportedVersions.includes('2026-07-28'));
     assert.equal(r.resultType, 'complete');
     assert.equal(r.ttlMs, 0);
@@ -96,7 +105,7 @@ if (process.argv[2] === '--server') {
   await withServer(async ({ send, lines, wait }) => {
     send(request(2, 'tools/list'));
     await wait(() => lines.length, 'direct tools/list');
-    const r = lines[0].result;
+    const r = assertResponse(lines[0], 2).result;
     assert.equal(r.resultType, 'complete');
     assert.equal(r.ttlMs, 1234);
     assert.equal(r.cacheScope, 'private');
@@ -109,7 +118,7 @@ if (process.argv[2] === '--server') {
     message.params._meta['example.org/trace'] = 'probe-value';
     send(message);
     await wait(() => lines.length, 'metadata');
-    const r = lines[0].result;
+    const r = assertResponse(lines[0], 5).result;
     const received = JSON.parse(r.content[0].text);
     assert.equal(received.envelope['io.modelcontextprotocol/protocolVersion'], '2026-07-28');
     assert.equal(received.envelope['io.modelcontextprotocol/clientInfo'].name, 'probe-client');
@@ -122,9 +131,10 @@ if (process.argv[2] === '--server') {
     async ({ send, lines, wait }) => {
       send(request(3, 'tools/call', { name: 'wait', arguments: {} }, '1900-01-01'));
       await wait(() => lines.length, 'unsupported version');
-      assert.equal(lines[0].error.code, -32022);
-      assert.equal(lines[0].error.data.requested, '1900-01-01');
-      assert.ok(lines[0].error.data.supported.includes('2026-07-28'));
+      const error = assertResponse(lines[0], 3).error;
+      assert.equal(error.code, -32022);
+      assert.equal(error.data.requested, '1900-01-01');
+      assert.ok(error.data.supported.includes('2026-07-28'));
       console.log('unsupported version:', JSON.stringify(lines[0]));
     },
     ({ errors }) => assert.ok(!errors.includes('started')),

@@ -66,22 +66,28 @@ credentials** in its environment or accessible configuration and no Node preload
 (including `NODE_OPTIONS`). Use trusted, already-installed Node 24.15.0 and npm 11.13.0 on
 `PATH`, and a separate trusted, already-installed Node 22.23.5 binary. Network/npm is needed;
 `--ignore-scripts` is not a sandbox, and pinned package versions do not pin every transitive npm
-dependency. Replace `REPO`, `NODE22`, and `PI` with the local paths. The temporary directory is
-uniquely created and removed on exit; the copied probe path is converted to a native absolute
-Windows path for Pi.
+dependency. Replace `REPO` with the Git Bash worktree path and `NODE22`, `PI_AGENT`, `PI_MCP`,
+and `PI_AI` with native absolute Windows paths to the local executable or entry files. Specify
+all three Pi files separately: `pi-mcp` and `pi-ai` may be hoisted outside the agent's directory.
+Use trusted local Pi 1.7.0 files. The temporary directory is uniquely created and removed on exit;
+the copied probe path is converted to a native absolute Windows path for Pi.
 
 ```bash
 (
 set -e
 REPO='/path/to/worktree'
 NODE22='C:/path/to/node-22.23.5/node.exe'
-PI='C:/Users/Motoko/AppData/Roaming/npm/node_modules/@earendil-works/pi-coding-agent'
+PI_AGENT='C:/path/to/pi-coding-agent/dist/index.js'
+PI_MCP='C:/path/to/pi-mcp/dist/index.js'
+PI_AI='C:/path/to/pi-ai/dist/index.js'
 scratch=$(mktemp -d /tmp/issue45-sdk-probe.XXXXXXXX)
 trap 'cd /; rm -rf -- "$scratch"' EXIT
 cd -- "$scratch"
-npm init -y
+cat > package.json <<'EOF'
+{"name":"issue45-sdk-probe","version":"1.0.0","private":true}
+EOF
 npm install --ignore-scripts --no-audit --no-fund --save-exact \
-  @modelcontextprotocol/server@2.4.0 @modelcontextprotocol/core@2.4.0 \
+  @modelcontextprotocol/server@2.4.0 \
   zod@4.6.7 zod3@npm:zod@3.25.76 typescript@5.8.3 @types/node@22.13.0
 cp "$REPO/docs/research/mcp-2026-07-28/probe.mjs.txt" probe.mjs
 cp "$REPO/docs/research/mcp-2026-07-28/pi-probe.mjs.txt" pi-probe.mjs
@@ -102,10 +108,9 @@ if ./node_modules/.bin/tsc --noEmit --strict --skipLibCheck false --target ES202
   echo 'Unexpected success compiling with Zod 3' >&2
   exit 1
 fi
-node pi-probe.mjs "$PI/node_modules/@earendil-works/pi-mcp/dist/index.js" "$PROBE"
-node pi-probe.mjs "$PI/node_modules/@earendil-works/pi-mcp/dist/index.js" "$PROBE" --dual
-node pi-session-probe.mjs "$PI/dist/index.js" \
-  "$PI/node_modules/@earendil-works/pi-ai/dist/index.js" "$PROBE"
+node pi-probe.mjs "$PI_MCP" "$PROBE"
+node pi-probe.mjs "$PI_MCP" "$PROBE" --dual
+node pi-session-probe.mjs "$PI_AGENT" "$PI_AI" "$PROBE"
 )
 ```
 
