@@ -64,17 +64,23 @@ and observes its server PID exit after emitting `session_shutdown`. It does not 
 To reproduce on Git Bash for Windows, use a clean, unprivileged shell with **no Operator
 credentials** in its environment or accessible configuration and no Node preload options
 (including `NODE_OPTIONS`). Use trusted, already-installed Node 24.15.0 and npm 11.13.0 on
-`PATH`, and a separate trusted, already-installed Node 22.23.5 binary. Network/npm is needed;
-`--ignore-scripts` is not a sandbox, and pinned package versions do not pin every transitive npm
-dependency. Replace `REPO` with the Git Bash worktree path and `NODE22`, `PI_AGENT`, `PI_MCP`,
-and `PI_AI` with native absolute Windows paths to the local executable or entry files. Specify
-all three Pi files separately: `pi-mcp` and `pi-ai` may be hoisted outside the agent's directory.
+`PATH`, and a separate trusted, already-installed Node 22.23.5 binary. Network/npm is needed.
+Use this recipe only if `https://registry.npmjs.org/` is approved for the environment. The recipe
+checks the effective default registry and any scope overrides, then checks every package's
+recorded origin in the lockfile before installing or running package code. It does not print
+registry settings or resolved URLs. This checks recorded origins, not network redirects or
+package safety: `--ignore-scripts` is not a sandbox, and pinned package versions do not pin
+every transitive npm dependency. Replace `REPO` with the Git Bash worktree path and `NODE22`,
+`PI_AGENT`, `PI_MCP`, and `PI_AI` with native absolute Windows paths to the local executable or
+entry files. Specify all three Pi files separately: `pi-mcp` and `pi-ai` may be hoisted outside
+the agent's directory.
 Use trusted local Pi 1.7.0 files. The temporary directory is uniquely created and removed on exit;
 the copied probe path is converted to a native absolute Windows path for Pi.
 
 ```bash
 (
-set -e
+set -eo pipefail
+set +x
 REPO='/path/to/worktree'
 NODE22='C:/path/to/node-22.23.5/node.exe'
 PI_AGENT='C:/path/to/pi-coding-agent/dist/index.js'
@@ -86,9 +92,39 @@ cd -- "$scratch"
 cat > package.json <<'EOF'
 {"name":"issue45-sdk-probe","version":"1.0.0","private":true}
 EOF
-npm install --ignore-scripts --no-audit --no-fund --save-exact \
+# Text output keeps redacted entries visible; npm omits them from JSON output.
+npm config list --long --json=false --logs-max=0 2>/dev/null | node -e '
+  const registries = require("node:fs").readFileSync(0, "utf8").split(/\r?\n/)
+    .map((line) => /^(registry|@[^=\s]+:registry) = (.*)$/.exec(line)).filter(Boolean);
+  const approved = JSON.stringify("https://registry.npmjs.org/");
+  if (!registries.some(([, key]) => key === "registry") ||
+    registries.some(([, , value]) => value !== approved)) {
+    console.error("Expected the approved npm default registry and no unapproved scope registries");
+    process.exitCode = 1;
+  }
+'
+npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-exact --logs-max=0 \
   @modelcontextprotocol/server@2.4.0 \
-  zod@4.6.7 zod3@npm:zod@3.25.76 typescript@5.8.3 @types/node@22.13.0
+  zod@4.6.7 zod3@npm:zod@3.25.76 typescript@5.8.3 @types/node@22.13.0 \
+  >/dev/null 2>&1 || { echo 'npm lockfile generation failed' >&2; exit 1; }
+node -e '
+  try {
+    const lock = JSON.parse(require("node:fs").readFileSync("package-lock.json", "utf8"));
+    const packages = Object.entries(lock.packages).filter(([path]) => path !== "");
+    if (lock.lockfileVersion !== 3 || !packages.length || !packages.every(([, { resolved, link }]) => {
+      if (link || typeof resolved !== "string") return false;
+      const url = new URL(resolved);
+      return url.protocol === "https:" && url.origin === "https://registry.npmjs.org" &&
+        !url.username && !url.password;
+    })) throw new Error();
+  } catch {
+    console.error("Expected a v3 lockfile with every package resolved to the approved npm origin");
+    process.exitCode = 1;
+  }
+'
+npm ci --ignore-scripts --no-audit --no-fund --logs-max=0 >/dev/null 2>&1 || {
+  echo 'npm ci failed' >&2; exit 1;
+}
 cp "$REPO/docs/research/mcp-2026-07-28/probe.mjs.txt" probe.mjs
 cp "$REPO/docs/research/mcp-2026-07-28/pi-probe.mjs.txt" pi-probe.mjs
 cp "$REPO/docs/research/mcp-2026-07-28/pi-session-probe.mjs.txt" pi-session-probe.mjs

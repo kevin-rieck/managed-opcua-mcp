@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { once } from 'node:events';
 import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 
@@ -49,19 +48,44 @@ if (process.argv[2] === '--server') {
     assert.equal(response.id, id);
     return response;
   };
+  const assertSupportedVersion = (versions, field) => {
+    assert.ok(
+      Array.isArray(versions) && versions.every((version) => typeof version === 'string'),
+      `${field} must be an array of strings`,
+    );
+    assert.ok(versions.includes('2026-07-28'), `${field} must include 2026-07-28`);
+  };
   async function withServer(run, afterClose = () => {}) {
     const child = spawn(process.execPath, [process.argv[1], '--server', ...process.argv.slice(2)], {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    let failure;
+    const recordError = (error) => {
+      failure ??= error;
+    };
+    child.on('error', recordError);
+    child.stdin.on('error', recordError);
+    const closed = new Promise((resolve) =>
+      child.once('close', (code, signal) => resolve([code, signal])),
+    );
     const stdout = createInterface({ input: child.stdout });
     const stderr = createInterface({ input: child.stderr });
+    stdout.on('error', recordError);
+    stderr.on('error', recordError);
     const lines = [];
     const errors = [];
-    stdout.on('line', (line) => lines.push(JSON.parse(line)));
+    stdout.on('line', (line) => {
+      try {
+        lines.push(JSON.parse(line));
+      } catch (error) {
+        recordError(error);
+      }
+    });
     stderr.on('line', (line) => errors.push(line));
     const wait = async (predicate, label) => {
       const end = Date.now() + 5000;
       while (!predicate()) {
+        if (failure) throw failure;
         if (Date.now() > end) throw new Error(`Timed out: ${label}; stderr=${errors.join('|')}`);
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
@@ -69,7 +93,12 @@ if (process.argv[2] === '--server') {
     const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
     try {
       await run({ send, lines, errors, wait });
-      const closed = once(child, 'close');
+      if (failure) throw failure;
+      // Exit status is available before close, which also waits for stdio to drain.
+      assert.ok(
+        child.exitCode === null && child.signalCode === null,
+        'Server exited before stdin EOF',
+      );
       child.stdin.end();
       let timer;
       try {
@@ -79,6 +108,7 @@ if (process.argv[2] === '--server') {
             timer = setTimeout(() => reject(new Error('EOF timeout')), 5000);
           }),
         ]);
+        if (failure) throw failure;
         assert.equal(code, 0);
         assert.equal(signal, null);
       } finally {
@@ -95,7 +125,7 @@ if (process.argv[2] === '--server') {
     send(request(1, 'server/discover'));
     await wait(() => lines.length, 'discovery');
     const r = assertResponse(lines[0], 1).result;
-    assert.ok(r.supportedVersions.includes('2026-07-28'));
+    assertSupportedVersion(r.supportedVersions, 'result.supportedVersions');
     assert.equal(r.resultType, 'complete');
     assert.equal(r.ttlMs, 0);
     assert.equal(r.cacheScope, 'private');
@@ -134,7 +164,7 @@ if (process.argv[2] === '--server') {
       const error = assertResponse(lines[0], 3).error;
       assert.equal(error.code, -32022);
       assert.equal(error.data.requested, '1900-01-01');
-      assert.ok(error.data.supported.includes('2026-07-28'));
+      assertSupportedVersion(error.data.supported, 'error.data.supported');
       console.log('unsupported version:', JSON.stringify(lines[0]));
     },
     ({ errors }) => assert.ok(!errors.includes('started')),
