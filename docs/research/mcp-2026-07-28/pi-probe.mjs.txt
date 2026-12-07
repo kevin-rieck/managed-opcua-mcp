@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+const { McpClient, StdioTransport, SUPPORTED_PROTOCOL_VERSIONS, LATEST_PROTOCOL_VERSION } =
+  await import(pathToFileURL(process.argv[2]));
+const dual = process.argv.includes('--dual');
+const client = new McpClient({
+  name: 'pi-feasibility-probe',
+  version: '1.0.0',
+  requestTimeoutMs: 5000,
+});
+const transport = new StdioTransport({
+  command: process.execPath,
+  args: [process.argv[3], '--server', ...(dual ? ['--dual'] : [])],
+  inheritEnv: false,
+});
+console.log(
+  'Pi library supported:',
+  JSON.stringify(SUPPORTED_PROTOCOL_VERSIONS),
+  'latest:',
+  LATEST_PROTOCOL_VERSION,
+);
+try {
+  if (dual) {
+    const init = await client.connect(transport);
+    assert.equal(init.protocolVersion, '2025-11-25');
+    assert.equal(init.protocolVersion, LATEST_PROTOCOL_VERSION);
+    assert.equal(init.serverInfo.name, 'feasibility-probe');
+    const tools = await client.listTools();
+    assert.deepEqual(tools.map((tool) => tool.name).sort(), ['echo', 'wait']);
+    const result = await client.callTool('echo', {});
+    assert.ok(!result.isError);
+    assert.equal(result.content[0].type, 'text');
+    assert.doesNotThrow(() => JSON.parse(result.content[0].text));
+    assert.equal(result.resultType, undefined);
+    console.log('dual-era: legacy initialization, list and echo passed:', init.protocolVersion);
+  } else {
+    await assert.rejects(client.connect(transport), (error) => {
+      assert.equal(error.code, -32022);
+      console.log('modern-only connection:', error.message);
+      return true;
+    });
+  }
+} finally {
+  await client.close();
+}

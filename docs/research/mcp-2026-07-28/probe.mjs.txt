@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { once } from 'node:events';
+import { McpServer } from '@modelcontextprotocol/server';
+import { serveStdio } from '@modelcontextprotocol/server/stdio';
+
+if (process.argv[2] === '--server') {
+  serveStdio(
+    () => {
+      const server = new McpServer(
+        { name: 'feasibility-probe', version: '1.0.0' },
+        { cacheHints: { 'tools/list': { ttlMs: 1234, cacheScope: 'private' } } },
+      );
+      server.registerTool('echo', {}, async (ctx) => ({
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({ envelope: ctx.mcpReq.envelope, meta: ctx.mcpReq._meta }),
+          },
+        ],
+      }));
+      server.registerTool('wait', {}, async (extra) => {
+        process.stderr.write('started\n');
+        await new Promise((resolve) =>
+          extra.mcpReq.signal.addEventListener('abort', resolve, { once: true }),
+        );
+        process.stderr.write('aborted\n');
+        return { content: [{ type: 'text', text: 'cancelled' }] };
+      });
+      return server;
+    },
+    { legacy: process.argv.includes('--dual') ? 'serve' : 'reject' },
+  );
+} else {
+  const meta = {
+    'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+    'io.modelcontextprotocol/clientCapabilities': {},
+    'io.modelcontextprotocol/clientInfo': { name: 'probe-client', version: '1.0.0' },
+  };
+  const request = (id, method, params = {}, version = '2026-07-28') => ({
+    jsonrpc: '2.0',
+    id,
+    method,
+    params: { ...params, _meta: { ...meta, 'io.modelcontextprotocol/protocolVersion': version } },
+  });
+  const assertResponse = (response, id) => {
+    assert.equal(response.jsonrpc, '2.0');
+    assert.equal(response.id, id);
+    return response;
+  };
+  async function withServer(run, afterClose = () => {}) {
+    const child = spawn(process.execPath, [process.argv[1], '--server', ...process.argv.slice(2)], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const stdout = createInterface({ input: child.stdout });
+    const stderr = createInterface({ input: child.stderr });
+    const lines = [];
+    const errors = [];
+    stdout.on('line', (line) => lines.push(JSON.parse(line)));
+    stderr.on('line', (line) => errors.push(line));
+    const wait = async (predicate, label) => {
+      const end = Date.now() + 5000;
+      while (!predicate()) {
+        if (Date.now() > end) throw new Error(`Timed out: ${label}; stderr=${errors.join('|')}`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
+    try {
+      await run({ send, lines, errors, wait });
+      const closed = once(child, 'close');
+      child.stdin.end();
+      let timer;
+      try {
+        const [code, signal] = await Promise.race([
+          closed,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('EOF timeout')), 5000);
+          }),
+        ]);
+        assert.equal(code, 0);
+        assert.equal(signal, null);
+      } finally {
+        clearTimeout(timer);
+      }
+      afterClose({ lines, errors });
+    } finally {
+      child.kill();
+      stdout.close();
+      stderr.close();
+    }
+  }
+  await withServer(async ({ send, lines, wait }) => {
+    send(request(1, 'server/discover'));
+    await wait(() => lines.length, 'discovery');
+    const r = assertResponse(lines[0], 1).result;
+    assert.ok(r.supportedVersions.includes('2026-07-28'));
+    assert.equal(r.resultType, 'complete');
+    assert.equal(r.ttlMs, 0);
+    assert.equal(r.cacheScope, 'private');
+    assert.equal(r._meta['io.modelcontextprotocol/serverInfo'].name, 'feasibility-probe');
+    console.log('discovery:', JSON.stringify(lines[0]));
+  });
+  await withServer(async ({ send, lines, wait }) => {
+    send(request(2, 'tools/list'));
+    await wait(() => lines.length, 'direct tools/list');
+    const r = assertResponse(lines[0], 2).result;
+    assert.equal(r.resultType, 'complete');
+    assert.equal(r.ttlMs, 1234);
+    assert.equal(r.cacheScope, 'private');
+    assert.deepEqual(r.tools.map((tool) => tool.name).sort(), ['echo', 'wait']);
+    assert.equal(r._meta['io.modelcontextprotocol/serverInfo'].name, 'feasibility-probe');
+    console.log('direct tools/list:', JSON.stringify(lines[0]));
+  });
+  await withServer(async ({ send, lines, wait }) => {
+    const message = request(5, 'tools/call', { name: 'echo', arguments: {} });
+    message.params._meta['example.org/trace'] = 'probe-value';
+    send(message);
+    await wait(() => lines.length, 'metadata');
+    const r = assertResponse(lines[0], 5).result;
+    const received = JSON.parse(r.content[0].text);
+    assert.equal(received.envelope['io.modelcontextprotocol/protocolVersion'], '2026-07-28');
+    assert.equal(received.envelope['io.modelcontextprotocol/clientInfo'].name, 'probe-client');
+    assert.deepEqual(received.envelope['io.modelcontextprotocol/clientCapabilities'], {});
+    assert.equal(received.meta['example.org/trace'], 'probe-value');
+    assert.equal(r.resultType, 'complete');
+    console.log('request metadata:', JSON.stringify(received));
+  });
+  await withServer(
+    async ({ send, lines, wait }) => {
+      send(request(3, 'tools/call', { name: 'wait', arguments: {} }, '1900-01-01'));
+      await wait(() => lines.length, 'unsupported version');
+      const error = assertResponse(lines[0], 3).error;
+      assert.equal(error.code, -32022);
+      assert.equal(error.data.requested, '1900-01-01');
+      assert.ok(error.data.supported.includes('2026-07-28'));
+      console.log('unsupported version:', JSON.stringify(lines[0]));
+    },
+    ({ errors }) => assert.ok(!errors.includes('started')),
+  );
+  await withServer(async ({ send, errors, wait }) => {
+    send(request(4, 'tools/call', { name: 'wait', arguments: {} }));
+    await wait(() => errors.includes('started'), 'tool start');
+    send({
+      jsonrpc: '2.0',
+      method: 'notifications/cancelled',
+      params: { requestId: 4, reason: 'probe' },
+    });
+    await wait(() => errors.includes('aborted'), 'cancellation signal');
+    console.log('cancellation: handler received abort signal');
+  });
+  console.log('EOF: each server exited with code 0');
+}
