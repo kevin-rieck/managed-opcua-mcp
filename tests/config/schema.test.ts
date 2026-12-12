@@ -41,6 +41,17 @@ describe('appConfigSchema', () => {
     expect(parsed.read.maxReadBatchSize).toBe(50);
   });
 
+  it('applies nested defaults when read and controls.defaults are omitted', () => {
+    const parsed = appConfigSchema.parse({ ...baseConfig, read: undefined });
+
+    expect(parsed.read.roots).toEqual([]);
+    expect(parsed.read.defaultBrowseDepth).toBe(1);
+    expect(parsed.controls?.defaults).toEqual({
+      cooldownMs: 1000,
+      mediumConfirmationTtlMs: 60_000,
+    });
+  });
+
   it('accepts config without controls and exposes no Control Surface', () => {
     const withoutControls: Record<string, unknown> = structuredClone(baseConfig);
     delete withoutControls['controls'];
