@@ -114,9 +114,7 @@ describe('validate CLI', () => {
     expect(body.validationErrors).toHaveLength(1);
     expect(body.validationErrors[0]?.path).toBe('(root)');
     expect(body.validationErrors[0]?.code).toBe('unrecognized_keys');
-    expect(body.validationErrors[0]?.message).toContain(
-      "Unrecognized key(s) in object: 'unexpectedField'",
-    );
+    expect(body.validationErrors[0]?.message).toContain('Unrecognized key: "unexpectedField"');
   });
 
   it('keeps validate-config as a compatibility alias with a deprecation warning', () => {

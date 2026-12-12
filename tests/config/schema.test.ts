@@ -46,7 +46,10 @@ describe('appConfigSchema', () => {
 
     expect(parsed.read.roots).toEqual([]);
     expect(parsed.read.defaultBrowseDepth).toBe(1);
-    expect(parsed.controls?.defaults).toEqual({ cooldownMs: 1000, mediumConfirmationTtlMs: 60_000 });
+    expect(parsed.controls?.defaults).toEqual({
+      cooldownMs: 1000,
+      mediumConfirmationTtlMs: 60_000,
+    });
   });
 
   it('accepts config without controls and exposes no Control Surface', () => {

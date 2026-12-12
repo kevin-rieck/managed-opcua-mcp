@@ -77,59 +77,53 @@ const readSchema = z
     }
   });
 
-const connectionSchema = z
-  .strictObject({
-    endpointUrl: z.string().min(1),
-    securityMode: z.enum(['None', 'Sign', 'SignAndEncrypt']),
-    securityPolicy: z.string().min(1),
-    auth: z.discriminatedUnion('type', [
-      z.strictObject({ type: z.literal('anonymous') }),
-      z.strictObject({
-        type: z.literal('usernamePassword'),
-        username: z.string().regex(envRef, 'username must be an environment variable reference'),
-        password: z.string().regex(envRef, 'password must be an environment variable reference'),
-      }),
-    ]),
-  });
+const connectionSchema = z.strictObject({
+  endpointUrl: z.string().min(1),
+  securityMode: z.enum(['None', 'Sign', 'SignAndEncrypt']),
+  securityPolicy: z.string().min(1),
+  auth: z.discriminatedUnion('type', [
+    z.strictObject({ type: z.literal('anonymous') }),
+    z.strictObject({
+      type: z.literal('usernamePassword'),
+      username: z.string().regex(envRef, 'username must be an environment variable reference'),
+      password: z.string().regex(envRef, 'password must be an environment variable reference'),
+    }),
+  ]),
+});
 
-const auditSchema = z
-  .strictObject({
-    file: z.string().min(1),
-    maxReasonLength: z.number().int().min(1).max(10_000).default(1000),
-  });
+const auditSchema = z.strictObject({
+  file: z.string().min(1),
+  maxReasonLength: z.number().int().min(1).max(10_000).default(1000),
+});
 
-const controlBaseSchema = z
-  .strictObject({
-    name: z.string().regex(snakeCase),
-    group: z.string().regex(groupPath).optional(),
-    description: z.string().min(1),
-    nodeId: z.string().min(1),
-    riskLevel: z.enum(['low', 'medium']),
-    riskNote: z.string().min(1),
-    cooldownMs: z.number().int().min(0).optional(),
-    requireCurrentValueForConfirmation: z.boolean().optional(),
-  });
+const controlBaseSchema = z.strictObject({
+  name: z.string().regex(snakeCase),
+  group: z.string().regex(groupPath).optional(),
+  description: z.string().min(1),
+  nodeId: z.string().min(1),
+  riskLevel: z.enum(['low', 'medium']),
+  riskNote: z.string().min(1),
+  cooldownMs: z.number().int().min(0).optional(),
+  requireCurrentValueForConfirmation: z.boolean().optional(),
+});
 
-const booleanControlSchema = controlBaseSchema
-  .extend({
-    dataType: z.literal('Boolean'),
-    falseLabel: z.string().regex(snakeCase),
-    trueLabel: z.string().regex(snakeCase),
-  });
+const booleanControlSchema = controlBaseSchema.extend({
+  dataType: z.literal('Boolean'),
+  falseLabel: z.string().regex(snakeCase),
+  trueLabel: z.string().regex(snakeCase),
+});
 
-const enumControlSchema = controlBaseSchema
-  .extend({
-    dataType: z.enum(writableDataTypes).exclude(['Boolean']),
-    allowedValues: z.array(allowedValueSchema).min(1),
-  });
+const enumControlSchema = controlBaseSchema.extend({
+  dataType: z.enum(writableDataTypes).exclude(['Boolean']),
+  allowedValues: z.array(allowedValueSchema).min(1),
+});
 
-const numericControlSchema = controlBaseSchema
-  .extend({
-    dataType: z.enum(['SByte', 'Byte', 'Int16', 'UInt16', 'Int32', 'UInt32', 'Float', 'Double']),
-    unit: z.string().min(1),
-    min: finiteNumber,
-    max: finiteNumber,
-  });
+const numericControlSchema = controlBaseSchema.extend({
+  dataType: z.enum(['SByte', 'Byte', 'Int16', 'UInt16', 'Int32', 'UInt32', 'Float', 'Double']),
+  unit: z.string().min(1),
+  min: finiteNumber,
+  max: finiteNumber,
+});
 
 const controlItemSchema = z
   .union([booleanControlSchema, enumControlSchema, numericControlSchema])
@@ -169,17 +163,16 @@ const controlItemSchema = z
     }
   });
 
-const controlsSchema = z
-  .strictObject({
-    enabled: z.boolean().default(true),
-    defaults: z
-      .strictObject({
-        cooldownMs: z.number().int().min(0).default(1000),
-        mediumConfirmationTtlMs: z.number().int().min(1).default(60_000),
-      })
-      .prefault({}),
-    items: z.array(controlItemSchema).default([]),
-  });
+const controlsSchema = z.strictObject({
+  enabled: z.boolean().default(true),
+  defaults: z
+    .strictObject({
+      cooldownMs: z.number().int().min(0).default(1000),
+      mediumConfirmationTtlMs: z.number().int().min(1).default(60_000),
+    })
+    .prefault({}),
+  items: z.array(controlItemSchema).default([]),
+});
 
 export const appConfigSchema = z
   .strictObject({
