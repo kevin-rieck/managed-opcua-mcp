@@ -308,7 +308,7 @@ describe('NodeOpcUaGateway connection lifecycle', () => {
     expect(readBatch).toHaveBeenCalledTimes(1);
 
     await gateway.close();
-    expect(() => lease.assertGeneration()).toThrowError(
+    expect(() => lease.assertGeneration()).toThrow(
       'The OPC UA connection changed during the operation.',
     );
   });
