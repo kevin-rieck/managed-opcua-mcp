@@ -31,25 +31,21 @@ const integerRanges: Partial<
   UInt32: { min: 0, max: 4294967295 },
 };
 
-const finiteNumber = z.number().finite();
+const finiteNumber = z.number();
 
-const labelledNodeSchema = z
-  .object({
-    nodeId: z.string().min(1),
-    label: z.string().regex(snakeCase).optional(),
-    description: z.string().min(1).optional(),
-  })
-  .strict();
+const labelledNodeSchema = z.strictObject({
+  nodeId: z.string().min(1),
+  label: z.string().regex(snakeCase).optional(),
+  description: z.string().min(1).optional(),
+});
 
-const allowedValueSchema = z
-  .object({
-    label: z.string().regex(snakeCase),
-    value: z.union([z.string(), finiteNumber]),
-  })
-  .strict();
+const allowedValueSchema = z.strictObject({
+  label: z.string().regex(snakeCase),
+  value: z.union([z.string(), finiteNumber]),
+});
 
 const readSchema = z
-  .object({
+  .strictObject({
     defaultBrowseDepth: z.number().int().min(0).default(1),
     maxBrowseDepth: z.number().int().min(0).max(10).default(10),
     maxReadBatchSize: z.number().int().min(1).max(500).default(50),
@@ -72,43 +68,38 @@ const readSchema = z
       .optional(),
     roots: z.array(labelledNodeSchema).default([]),
   })
-  .strict()
   .superRefine((read, ctx) => {
     if (read.defaultBrowseDepth > read.maxBrowseDepth) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         message: 'read.defaultBrowseDepth cannot exceed maxBrowseDepth.',
       });
     }
   });
 
 const connectionSchema = z
-  .object({
+  .strictObject({
     endpointUrl: z.string().min(1),
     securityMode: z.enum(['None', 'Sign', 'SignAndEncrypt']),
     securityPolicy: z.string().min(1),
     auth: z.discriminatedUnion('type', [
-      z.object({ type: z.literal('anonymous') }).strict(),
-      z
-        .object({
-          type: z.literal('usernamePassword'),
-          username: z.string().regex(envRef, 'username must be an environment variable reference'),
-          password: z.string().regex(envRef, 'password must be an environment variable reference'),
-        })
-        .strict(),
+      z.strictObject({ type: z.literal('anonymous') }),
+      z.strictObject({
+        type: z.literal('usernamePassword'),
+        username: z.string().regex(envRef, 'username must be an environment variable reference'),
+        password: z.string().regex(envRef, 'password must be an environment variable reference'),
+      }),
     ]),
-  })
-  .strict();
+  });
 
 const auditSchema = z
-  .object({
+  .strictObject({
     file: z.string().min(1),
     maxReasonLength: z.number().int().min(1).max(10_000).default(1000),
-  })
-  .strict();
+  });
 
 const controlBaseSchema = z
-  .object({
+  .strictObject({
     name: z.string().regex(snakeCase),
     group: z.string().regex(groupPath).optional(),
     description: z.string().min(1),
@@ -117,23 +108,20 @@ const controlBaseSchema = z
     riskNote: z.string().min(1),
     cooldownMs: z.number().int().min(0).optional(),
     requireCurrentValueForConfirmation: z.boolean().optional(),
-  })
-  .strict();
+  });
 
 const booleanControlSchema = controlBaseSchema
   .extend({
     dataType: z.literal('Boolean'),
     falseLabel: z.string().regex(snakeCase),
     trueLabel: z.string().regex(snakeCase),
-  })
-  .strict();
+  });
 
 const enumControlSchema = controlBaseSchema
   .extend({
     dataType: z.enum(writableDataTypes).exclude(['Boolean']),
     allowedValues: z.array(allowedValueSchema).min(1),
-  })
-  .strict();
+  });
 
 const numericControlSchema = controlBaseSchema
   .extend({
@@ -141,8 +129,7 @@ const numericControlSchema = controlBaseSchema
     unit: z.string().min(1),
     min: finiteNumber,
     max: finiteNumber,
-  })
-  .strict();
+  });
 
 const controlItemSchema = z
   .union([booleanControlSchema, enumControlSchema, numericControlSchema])
@@ -152,18 +139,18 @@ const controlItemSchema = z
       control.riskLevel !== 'medium'
     ) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         message: 'requireCurrentValueForConfirmation is only valid for medium-risk controls.',
       });
     }
     if ('min' in control && control.min > control.max) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Control min cannot exceed max.' });
+      ctx.addIssue({ code: 'custom', message: 'Control min cannot exceed max.' });
     }
     if ('min' in control) {
       const range = integerRanges[control.dataType];
       if (range !== undefined && (control.min < range.min || control.max > range.max)) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: 'custom',
           message: `Bounds exceed ${control.dataType} range.`,
         });
       }
@@ -173,7 +160,7 @@ const controlItemSchema = z
       for (const allowed of control.allowedValues) {
         if (labels.has(allowed.label)) {
           ctx.addIssue({
-            code: z.ZodIssueCode.custom,
+            code: 'custom',
             message: `Duplicate allowed value label ${allowed.label}.`,
           });
         }
@@ -183,35 +170,32 @@ const controlItemSchema = z
   });
 
 const controlsSchema = z
-  .object({
+  .strictObject({
     enabled: z.boolean().default(true),
     defaults: z
-      .object({
+      .strictObject({
         cooldownMs: z.number().int().min(0).default(1000),
         mediumConfirmationTtlMs: z.number().int().min(1).default(60_000),
       })
-      .strict()
-      .default({}),
+      .prefault({}),
     items: z.array(controlItemSchema).default([]),
-  })
-  .strict();
+  });
 
 export const appConfigSchema = z
-  .object({
+  .strictObject({
     version: z.literal(1),
     connection: connectionSchema,
-    read: readSchema.default({}),
+    read: readSchema.prefault({}),
     audit: auditSchema,
     controls: controlsSchema.optional(),
   })
-  .strict()
   .superRefine((config, ctx) => {
     const names = new Set<string>();
     for (const root of config.read.roots) {
       if (root.label !== undefined) {
         if (names.has(root.label)) {
           ctx.addIssue({
-            code: z.ZodIssueCode.custom,
+            code: 'custom',
             message: `Duplicate agent-facing name ${root.label}.`,
           });
         }
@@ -221,7 +205,7 @@ export const appConfigSchema = z
     for (const control of config.controls?.items ?? []) {
       if (names.has(control.name)) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: 'custom',
           message: `Duplicate agent-facing name ${control.name}.`,
         });
       }
