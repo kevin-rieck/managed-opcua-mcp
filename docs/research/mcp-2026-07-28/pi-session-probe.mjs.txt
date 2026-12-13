@@ -1,0 +1,183 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const temp = await mkdtemp(join(tmpdir(), 'issue45-pi-session-'));
+try {
+  const agentDir = join(temp, 'agent');
+  await mkdir(agentDir);
+  for (const name of Object.keys(process.env)) {
+    if (
+      !['PATH', 'Path', 'SYSTEMROOT', 'SystemRoot', 'COMSPEC', 'ComSpec', 'PATHEXT'].includes(name)
+    ) {
+      delete process.env[name];
+    }
+  }
+  Object.assign(process.env, {
+    PI_CODING_AGENT_DIR: agentDir,
+    HOME: temp,
+    USERPROFILE: temp,
+    APPDATA: temp,
+    LOCALAPPDATA: temp,
+    TEMP: temp,
+    TMP: temp,
+  });
+  const {
+    createAgentSession,
+    createMcpExtension,
+    DefaultResourceLoader,
+    SessionManager,
+    SettingsManager,
+    ModelRuntime,
+  } = await import(pathToFileURL(process.argv[2]));
+  const { fauxProvider, fauxAssistantMessage, fauxToolCall } = await import(
+    pathToFileURL(process.argv[3])
+  );
+  const pidPath = join(temp, 'server.pid');
+  const watchdogPath = join(temp, 'server-watchdog');
+  const wrapper = join(temp, 'server.mjs');
+  // shortcut: the child watchdog needs a responsive event loop; use a supervised child for hang tests.
+  await writeFile(
+    wrapper,
+    `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(watchdogPath)}, 'armed');
+setTimeout(() => {
+  try { writeFileSync(${JSON.stringify(watchdogPath)}, 'expired'); } finally { process.exit(1); }
+}, 60000).unref();
+writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));
+await import(${JSON.stringify(pathToFileURL(resolve(process.argv[4])).href)});
+`,
+  );
+  await writeFile(
+    join(agentDir, 'mcp.json'),
+    JSON.stringify({
+      mcpServers: {
+        probe: {
+          command: process.execPath,
+          args: [wrapper, '--server', '--dual'],
+          exposure: 'direct',
+        },
+      },
+    }),
+  );
+  const settingsManager = SettingsManager.inMemory({
+    compaction: { enabled: false },
+    retry: { enabled: false },
+  });
+  const loader = new DefaultResourceLoader({
+    cwd: temp,
+    agentDir,
+    settingsManager,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+    extensionFactories: [createMcpExtension()],
+  });
+  await loader.reload();
+  const faux = fauxProvider();
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('mcp__probe__echo', {}, { id: 'probe-call' }), {
+      stopReason: 'toolUse',
+    }),
+    fauxAssistantMessage('done'),
+  ]);
+  const modelRuntime = await ModelRuntime.create({
+    authPath: join(agentDir, 'auth.json'),
+    modelsPath: join(agentDir, 'models.json'),
+  });
+  modelRuntime.registerNativeProvider(faux.provider);
+  const { session } = await createAgentSession({
+    cwd: temp,
+    agentDir,
+    model: faux.getModel(),
+    modelRuntime,
+    resourceLoader: loader,
+    settingsManager,
+    sessionManager: SessionManager.inMemory(temp),
+    noTools: 'builtin',
+  });
+  let completed = false;
+  try {
+    await session.bindExtensions({});
+    await session.prompt('Call the synthetic echo tool.');
+    assert.ok(session.getActiveToolNames().includes('mcp__probe__echo'));
+    assert.ok(session.getActiveToolNames().includes('mcp__probe__wait'));
+    const result = session.messages.find(
+      (message) => message.role === 'toolResult' && message.toolCallId === 'probe-call',
+    );
+    assert.ok(result, 'missing tool result');
+    assert.equal(result.toolName, 'mcp__probe__echo');
+    assert.equal(result.isError, false);
+    assert.equal(typeof JSON.parse(result.content[0].text).meta.progressToken, 'number');
+    assert.equal(faux.state.callCount, 2);
+    console.log('session discovery: echo and wait tools active');
+    console.log('session MCP tool:', result.toolName, 'result:', result.content[0].text);
+    completed = true;
+  } finally {
+    let pid;
+    let verifiedAlive = false;
+    const isAlive = (serverPid) => {
+      try {
+        process.kill(serverPid, 0);
+        return true;
+      } catch (error) {
+        if (error.code !== 'ESRCH') throw error;
+        return false;
+      }
+    };
+    try {
+      const pidText = await readFile(pidPath, 'utf8').catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+        return undefined;
+      });
+      assert.ok(pidText || !completed, 'missing MCP server PID');
+      if (pidText) {
+        const serverPid = Number(pidText);
+        assert.ok(Number.isInteger(serverPid) && serverPid > 0);
+        pid = serverPid;
+        if (completed) {
+          assert.ok(isAlive(pid), 'MCP server exited before session shutdown');
+          verifiedAlive = true;
+        }
+      }
+    } finally {
+      try {
+        let shutdownTimer;
+        try {
+          await Promise.race([
+            session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }),
+            new Promise((_, reject) => {
+              shutdownTimer = setTimeout(
+                () => reject(new Error('session_shutdown timed out')),
+                5000,
+              );
+            }),
+          ]);
+        } finally {
+          clearTimeout(shutdownTimer);
+        }
+        if (pid) {
+          let alive = isAlive(pid);
+          for (let i = 0; i < 100 && alive; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            alive = isAlive(pid);
+          }
+          assert.equal(alive, false, 'MCP server survived session shutdown');
+          assert.equal(
+            await readFile(watchdogPath, 'utf8'),
+            'armed',
+            'MCP server watchdog expired',
+          );
+          if (verifiedAlive) console.log('session shutdown: MCP subprocess exited');
+        }
+      } finally {
+        session.dispose();
+      }
+    }
+  }
+} finally {
+  await rm(temp, { recursive: true, force: true });
+}
